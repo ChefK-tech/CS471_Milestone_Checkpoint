@@ -27,6 +27,8 @@ Notes
 """
 import argparse
 import math
+import sys
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -38,6 +40,7 @@ from sklearn.preprocessing import LabelEncoder, StandardScaler
 
 KCOS = (38.80581, -104.70076)
 FEATURES = ["alt_ft", "gs_kt", "vrate_fpm", "dist_km", "turn_rate"]
+FLIGHT = ["icao", "day", "leg"]   # a flight = one aircraft, one day, one leg
 
 
 def haversine_km(lat, lon, lat0, lon0):
@@ -48,8 +51,10 @@ def haversine_km(lat, lon, lat0, lon0):
 
 
 def add_features(df):
-    df = df.sort_values(["icao", "leg", "t_unix"]).copy()
-    g = df.groupby(["icao", "leg"], sort=False)
+    if "day" not in df.columns:          # single-day files from older versions
+        df["day"] = ""
+    df = df.sort_values(FLIGHT + ["t_unix"]).copy()
+    g = df.groupby(FLIGHT, sort=False)
     dt = g["t_unix"].diff()
 
     # vertical rate: use reported value, else estimate from altitude change
@@ -68,8 +73,21 @@ def add_features(df):
     return df.dropna(subset=["type", "alt_ft", "gs_kt"])
 
 
+def find_csv(path):
+    """Look in the current folder, then in the folder this script lives in."""
+    p = Path(path)
+    for cand in ([p] if p.is_absolute() else [Path.cwd() / p, Path(__file__).resolve().parent / p]):
+        if cand.is_file():
+            return cand
+    sys.exit(f"Could not find '{path}'.\n"
+             f"  Looked in: {Path.cwd()}\n"
+             f"             {Path(__file__).resolve().parent}\n"
+             "Put train.csv and test.csv next to this script, or pass full paths, e.g.\n"
+             '  python qda_aircraft.py --train "C:\\path\\to\\train.csv" --test "C:\\path\\to\\test.csv"')
+
+
 def load(path):
-    return add_features(pd.read_csv(path))
+    return add_features(pd.read_csv(find_csv(path)))
 
 
 def plot_regions(ax, train, feat_x, feat_y, classes, cmap, reg):
@@ -122,7 +140,7 @@ def main():
 
     # keep only types with enough training points; test must use the same set
     counts = train["type"].value_counts()
-    flights_per_type = train.drop_duplicates(["icao", "leg"])["type"].value_counts()
+    flights_per_type = train.drop_duplicates(FLIGHT)["type"].value_counts()
     ok = counts[(counts >= args.min_points)
                 & (flights_per_type.reindex(counts.index).fillna(0) >= args.min_flights)]
     keep = sorted(ok.index)
@@ -151,7 +169,7 @@ def main():
     print(f"\nTest accuracy (per point): {acc:.1%}  ({len(test):,} points)")
 
     # per-flight accuracy: majority vote of the point predictions in each leg
-    flights = test.assign(pred=y_pred, true=y_true).groupby(["icao", "leg"])
+    flights = test.assign(pred=y_pred, true=y_true).groupby(FLIGHT)
     voted = flights["pred"].agg(lambda s: np.bincount(s).argmax())
     truth = flights["true"].first()
     print(f"Test accuracy (per flight, majority vote): "

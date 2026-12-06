@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
 """
-Stream one day of adsb.lol globe_history data and keep ONLY flights that
-departed from Colorado Springs (KCOS). The ~4 GB day is read straight off the
-network and never stored; only the matching flights are written (typically a
-few MB), then split 80/20 by aircraft.
+Stream one or more days of adsb.lol globe_history data and keep ONLY flights
+that departed from Colorado Springs (KCOS). Each ~4 GB day is read straight off
+the network and never stored; only matching flights are kept (a few MB/day).
+All days are then combined and split 80/20 by aircraft.
 
-    python cos_departures.py 2026-09-18
-    python cos_departures.py 2026-09-18 --radius-km 6
+    python cos_departures.py 2026-09-18                           # one day
+    python cos_departures.py 2026-09-18 2026-09-20 2026-09-25     # specific days
+    python cos_departures.py 2026-09-18 --end 2026-10-02          # a date range
+    python cos_departures.py 2026-09-18 --end 2026-10-02 --radius-km 6
 
-Outputs in ./cos_out/<day>/ :
-    departures.csv   all matching points
-    train.csv/test.csv  80/20 split by aircraft (icao), so no aircraft is in both
+Outputs in ./cos_out/ :
+    days/<day>.csv      one cached file per day (finished days are skipped on rerun,
+                        so an interrupted run resumes where it stopped)
+    departures.csv      all requested days combined
+    train.csv/test.csv  80/20 split BY AIRCRAFT across all days (an aircraft that
+                        flies on several days stays entirely in train or test)
+
+More days = more flights: expect roughly the same number of KCOS departures per
+day, so 14 days is ~14x the data. Each day is ~4 GB of download traffic; days
+with no release are skipped with a warning.
 
 Trace point layout (readsb): [secs_after_timestamp, lat, lon, alt_baro_ft|"ground",
 gs_kt, track, flags, vrate_fpm, ...]. flags bit 1 (value 2) marks the start of a
@@ -18,7 +27,7 @@ new leg (flight) within the aircraft's day.
 
 A "departure" = a leg whose first point is within --radius-km of KCOS, on the
 ground or below ~1,500 ft AGL, and which later climbs at least 2,000 ft.
-Bandwidth: you still download the whole day (~4 GB) once; disk use stays tiny.
+Flights are identified by (icao, day, leg).
 """
 import argparse
 import csv
@@ -28,14 +37,16 @@ import json
 import math
 import os
 import tarfile
+import urllib.error
 import urllib.request
 import zlib
+from datetime import date, timedelta
 from pathlib import Path
 
 REPO = "adsblol/globe_history_2026"
 KCOS = (38.80581, -104.70076)
 FIELD_ELEV_FT = 6187
-FIELDS = ["icao", "reg", "type", "leg", "t_unix", "lat", "lon", "alt_ft",
+FIELDS = ["icao", "day", "reg", "type", "leg", "t_unix", "lat", "lon", "alt_ft",
           "on_ground", "gs_kt", "track", "vrate_fpm"]
 
 
@@ -122,7 +133,7 @@ def is_cos_departure(leg, radius_km):
     return bool(alts) and max(alts) >= ref + 2000
 
 
-def rows_for(doc, radius_km):
+def rows_for(doc, radius_km, day=""):
     icao, reg, typ = doc.get("icao"), doc.get("r"), doc.get("t")
     base = doc.get("timestamp", 0)
     for n, leg in enumerate(split_legs(doc.get("trace", []))):
@@ -130,7 +141,7 @@ def rows_for(doc, radius_km):
             continue
         for p in leg:
             a = alt_of(p)
-            yield [icao, reg, typ, n, round(base + p[0], 1), p[1], p[2],
+            yield [icao, day, reg, typ, n, round(base + p[0], 1), p[1], p[2],
                    a, int(p[3] == "ground"), p[4], p[5], p[7]]
 
 
@@ -140,62 +151,114 @@ def read_doc(data):
     return json.loads(data)
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("day", help="YYYY-MM-DD")
-    ap.add_argument("--radius-km", type=float, default=8.0)
-    ap.add_argument("--out", default="cos_out")
-    args = ap.parse_args()
+def scan_tar(tar, day, writer, radius_km, stream=None):
+    """Scan an open (streaming) tarfile; write KCOS departure rows. Returns (seen, kept)."""
+    seen = kept = 0
+    for m in tar:
+        if not (m.isfile() and os.path.basename(m.name).startswith("trace_full_")):
+            continue
+        seen += 1
+        try:
+            doc = read_doc(tar.extractfile(m).read())
+        except Exception:
+            continue
+        n = 0
+        for row in rows_for(doc, radius_km, day):
+            writer.writerow(row)
+            n += 1
+        kept += bool(n)
+        if seen % 5000 == 0:
+            gib = f", {stream.total / 2**30:.2f} GiB read" if stream else ""
+            print(f"    {seen} aircraft scanned, {kept} with KCOS departures{gib}", flush=True)
+    return seen, kept
 
-    out = Path(args.out) / args.day
-    out.mkdir(parents=True, exist_ok=True)
-    parts = list_parts(tag_for(args.day))
-    print(f"Streaming {len(parts)} part(s) for {tag_for(args.day)}")
+
+def process_day(day, radius_km, out_csv):
+    """Download+filter one day into out_csv. Returns False if the day has no release."""
+    try:
+        parts = list_parts(tag_for(day))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            print(f"  {day}: no release found, skipping")
+            return False
+        raise
+    print(f"  {day}: streaming {len(parts)} part(s)")
     stream = ChainedHTTP([u for _, u in parts])
-
-    seen = kept_aircraft = 0
-    icaos = set()
-    with open(out / "departures.csv", "w", newline="") as f, \
+    tmp = out_csv.with_suffix(".tmp")
+    with open(tmp, "w", newline="") as f, \
             tarfile.open(fileobj=io.BufferedReader(stream, 1 << 20), mode="r|*") as tar:
         w = csv.writer(f)
         w.writerow(FIELDS)
-        for m in tar:
-            name = os.path.basename(m.name)
-            if not (m.isfile() and name.startswith("trace_full_")):
-                continue
-            seen += 1
-            try:
-                doc = read_doc(tar.extractfile(m).read())
-            except Exception:
-                continue
-            n = 0
-            for row in rows_for(doc, args.radius_km):
-                w.writerow(row)
-                n += 1
-            if n:
-                kept_aircraft += 1
-                icaos.add(doc["icao"])
-            if seen % 5000 == 0:
-                print(f"  {seen} aircraft scanned, {kept_aircraft} with KCOS departures, "
-                      f"{stream.total / 2**30:.2f} GiB read", flush=True)
-    print(f"Done: {seen} aircraft scanned, {kept_aircraft} with KCOS departures")
+        seen, kept = scan_tar(tar, day, w, radius_km, stream)
+    tmp.replace(out_csv)          # only a finished day gets its final name
+    print(f"  {day}: {seen} aircraft scanned, {kept} with KCOS departures")
+    return True
 
-    # 80/20 split by aircraft; deterministic (crc32 of icao) so reruns agree
-    def is_train(icao):
-        return zlib.crc32(icao.encode()) % 10 < 8
 
-    with open(out / "departures.csv", newline="") as f, \
+def is_train(icao):
+    """Deterministic 80/20 split by aircraft (same aircraft -> same side on every day)."""
+    return zlib.crc32(icao.encode()) % 10 < 8
+
+
+def combine_and_split(day_files, out):
+    flights = {"train": set(), "test": set()}
+    with open(out / "departures.csv", "w", newline="") as fa, \
             open(out / "train.csv", "w", newline="") as ft, \
             open(out / "test.csv", "w", newline="") as fe:
-        r = csv.reader(f)
-        header = next(r)
-        wt, we = csv.writer(ft), csv.writer(fe)
-        wt.writerow(header)
-        we.writerow(header)
-        for row in r:
-            (wt if is_train(row[0]) else we).writerow(row)
-    print(f"Wrote {out}/departures.csv, train.csv, test.csv")
+        wa, wt, we = csv.writer(fa), csv.writer(ft), csv.writer(fe)
+        for w in (wa, wt, we):
+            w.writerow(FIELDS)
+        for path in day_files:
+            with open(path, newline="") as f:
+                r = csv.reader(f)
+                next(r)
+                for row in r:
+                    wa.writerow(row)
+                    side = "train" if is_train(row[0]) else "test"
+                    (wt if side == "train" else we).writerow(row)
+                    flights[side].add((row[0], row[1], row[4]))   # icao, day, leg
+    return flights
+
+
+def date_range(start, end):
+    d0, d1 = date.fromisoformat(start), date.fromisoformat(end)
+    if d1 < d0:
+        raise SystemExit("--end must not be before the first day")
+    return [(d0 + timedelta(n)).isoformat() for n in range((d1 - d0).days + 1)]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("days", nargs="+", help="one or more days, YYYY-MM-DD")
+    ap.add_argument("--end", help="with a single start day: fetch every day from it to this one")
+    ap.add_argument("--radius-km", type=float, default=8.0)
+    ap.add_argument("--out", default="cos_out")
+    ap.add_argument("--refresh", action="store_true",
+                    help="re-download days that are already cached")
+    args = ap.parse_args()
+
+    days = date_range(args.days[0], args.end) if args.end else sorted(set(args.days))
+    out = Path(args.out)
+    (out / "days").mkdir(parents=True, exist_ok=True)
+
+    done = []
+    for day in days:
+        f = out / "days" / f"{day}.csv"
+        if f.exists() and not args.refresh:
+            print(f"  {day}: cached, skipping download")
+            done.append(f)
+        elif process_day(day, args.radius_km, f):
+            done.append(f)
+    if not done:
+        raise SystemExit("No days were available.")
+
+    flights = combine_and_split(done, out)
+    n_tr, n_te = len(flights["train"]), len(flights["test"])
+    print(f"\n{len(done)} day(s) combined")
+    print(f"Train: {n_tr} flights from {len({k[0] for k in flights['train']})} aircraft -> {out / 'train.csv'}")
+    print(f"Test:  {n_te} flights from {len({k[0] for k in flights['test']})} aircraft -> {out / 'test.csv'}")
+    print(f"All:   {out / 'departures.csv'}")
 
 
 if __name__ == "__main__":
