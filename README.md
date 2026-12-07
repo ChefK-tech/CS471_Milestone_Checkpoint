@@ -3,24 +3,24 @@
 **Course:** CS471 · **Team:** Kwon, Richey, Witte · **Last updated:** 12/6/2026
 
 This project asks whether an aircraft's type (C172, B738, CRJ2, ...) can be
-predicted from how it flies after departing Colorado Springs Airport (KCOS).
+predicted from how it flies.
 Flights come from public ADS-B data from [adsb.lol](https://github.com/adsblol/globe_history_2026),
-filtered to KCOS departures and split into training and test sets **by aircraft**.
-Three classifiers (QDA, LDA and SVM) are trained on per-point flight features
+filtered to KCOS (Colorado Springs airport) departures and split into training and test sets **by aircraft**.
+Three classifiers (QDA, LDA and SVM) are trained on flight features
 and compared on the same train/test partitions, including accuracy per aircraft type.
+
+The below image shows the results of a preliminary run using a QDA model on a sample test and train data.
 
 ![QDA decision regions and confusion matrix](qda_results.png)
 
-## Key findings so far (preliminary)
+## Preliminary findings 
 
 - **Small sample.** The data is ~104 flights from one day. Only **11 test flights**
   remain after rare aircraft types are removed, so hold-out numbers are
-  preliminary. A flight contributes thousands of near-identical points, so the
-  large *point* counts do not make the estimates precise; the **flight** count does.
+  preliminary.
 - **Hold-out (11 flights):** QDA 63.6% flight accuracy (95% CI 36–91%), LDA 45.5%, SVM 36.4%.
 - **5-fold cross-validation (67 flights, every flight tested once):** QDA 49.3%
-  (CI 37–61%), SVM 38.8% (28–51%), LDA 32.8% (22–45%). The hold-out figure for QDA is
-  higher than the cross-validated one, though the intervals overlap.
+  (CI 37–61%), SVM 38.8% (28–51%), LDA 32.8% (22–45%). 
 - **Different models win on different metrics.** QDA has the best point and flight
   accuracy; the SVM has the best balanced accuracy / macro-F1 in cross-validation
   (31% / 0.28 vs QDA 21% / 0.16) because it does better on less common types.
@@ -28,14 +28,7 @@ and compared on the same train/test partitions, including accuracy per aircraft 
 
 ## Installation
 
-Requires Python 3.10 or newer (tested on 3.12 and 3.13).
-
-```bash
-# 1. (recommended) create a virtual environment
-python -m venv .venv
-.venv\Scripts\activate            # Windows      |  source .venv/bin/activate   (macOS/Linux)
-
-# 2. install dependencies
+Install dependencies
 pip install -r requirements.txt
 ```
 
@@ -55,31 +48,14 @@ python cos_departures.py 2026-09-18 --end 2026-10-02      # a date range = more 
 # 2. Quick check that everything runs (about 10 s on the sample data)
 python compare_models.py --train cos_out/train.csv --test cos_out/test.csv --quick
 
+Takes a shorter time to run so more recommended for examples
+
 # 3. Full comparison of QDA, LDA and SVM: hold-out + 5-fold grouped cross-validation
 python compare_models.py --train cos_out/train.csv --test cos_out/test.csv
 
-# 4. QDA only: decision-region plot + confusion matrix
-python qda_aircraft.py --train cos_out/train.csv --test cos_out/test.csv
+Takes a very LONG time to run so not recommended
 
-# 5. Run the correctness tests
-python test_pipeline.py          # or:  pytest -q test_pipeline.py
 ```
-
-### Running on less data
-
-| Goal | Command | Effect |
-|---|---|---|
-| Only some of the days you have | `python compare_models.py --days 2026-09-18 2026-09-19` | Keeps only those days from the CSVs (needs the `day` column written by `cos_departures.py`; each aircraft stays on the same side of the split) |
-| Fast sanity check | `--quick` | Scores every 10th test point, SVM limited to 500 points/type, at most 3 CV folds |
-| Skip the slow model | `--models QDA LDA` | Leaves out the SVM (the slowest part) |
-| Score fewer points | `--thin 5` | Scores every 5th point of each flight, the same points for every model |
-| Lighter SVM | `--svm-per-class 1000` | Fewer training points per type for the SVM |
-| Skip cross-validation | `--cv-folds 0` | Hold-out test only |
-| Download fewer days | `python cos_departures.py 2026-09-18 2026-09-25` | Only the days you list are fetched |
-
-The options can be combined. Use `--quick` to test the code and the full run for numbers you report.
-With only a few days the hold-out set has very few flights, so rely on the cross-validation
-results and the confidence intervals.
 
 ### Options for `compare_models.py`
 
@@ -99,104 +75,6 @@ results and the confidence intervals.
 | `--no-show` | off | Save figures without opening windows |
 
 `python <script> --help` lists the options for any script.
-
-### Expected outputs
-
-`compare_models.py` prints the summary below (numbers from the one-day sample data;
-timing varies by machine and the SVM dominates it) and writes `compare_out/model_comparison.csv`,
-`per_type_results.csv`, `compare_confusion.png` and `compare_metrics.png`:
-
-```
-Hold-out types (10): B38M, B737, B738, C172, CRJ2, CRJ7, DA40, E75L, P28A, PC12
-Test points dropped (type not modelled): 2,404 (C441, C82S, DHC6)
-
-Hold-out (train.csv -> test.csv): 9,658 test points, 11 flights
-  model  point acc  balanced acc  macro F1  flight acc  95% CI (flights)    time
-  QDA        62.7%         34.6%      0.33       63.6%  [36%, 91%]         0.1s
-  LDA        61.5%         34.3%      0.36       45.5%  [18%, 73%]         0.1s
-  SVM        41.4%         35.9%      0.36       36.4%  [9%, 64%]        12.4s
-
-5-fold grouped CV (train + test pooled, split by aircraft): 60,941 test points, 67 flights
-  model  point acc  balanced acc  macro F1  flight acc  95% CI (flights)    time
-  QDA        48.1%         21.1%      0.16       49.3%  [37%, 61%]         0.1s
-  LDA        45.2%         16.7%      0.15       32.8%  [22%, 45%]         0.1s
-  SVM        37.8%         31.2%      0.28       38.8%  [28%, 51%]        65.2s
-```
-
-(Per-type tables are printed after each summary. You will also see
-`Note: dropped 373 points with a missing altitude, speed or other feature value` - that is expected.)
-
-`qda_aircraft.py` prints and saves `qda_results.png`:
-
-```
-Classes kept (10): B38M, B737, B738, C172, CRJ2, CRJ7, DA40, E75L, P28A, PC12
-Test accuracy (per point): 62.7%  (9,658 points)
-Test accuracy (per flight, majority vote): 63.6%  (11 flights)
-```
-
-`test_pipeline.py` prints EXPECTED and ACTUAL for every check, ending with:
-
-```
-14/14 tests passed (22/22 individual checks)
-```
-
-## Verification
-
-`test_pipeline.py` contains 14 tests (22 checks), each with a hand-computable
-expected value, and needs no network or real data. Examples:
-
-| Test | Expected | What it protects against |
-|---|---|---|
-| Distance from KCOS to a point 1° north | 111.19 km | Wrong distance feature |
-| Track 350° → 10° in 10 s | +2.0 °/s (not −34) | Turn rate ignoring wrap-around at north |
-| Altitude 1,000 → 2,000 ft in 60 s, no reported rate | 1,000 ft/min | Bad vertical-rate fill-in |
-| 100 ft altitude change in 0.01 s | capped at 10,000 ft/min | Absurd estimates distorting feature scaling |
-| Two points with the same timestamp | all features finite, no crash | Divide-by-zero giving infinity |
-| Departure vs arrival vs distant flight | (True, False, False) | Arrivals/other airports sneaking into the data |
-| Tar with 3 aircraft (1 KCOS departure, 4 points) | 3 scanned, 1 kept, 4 rows | Filtering and CSV writing |
-| ~5,000 aircraft through the split | 80% ± 2% in training; same side every run | Wrong or unstable split |
-| Grouped cross-validation folds | 0 aircraft shared between train and test | **Data leakage** |
-| QDA, LDA, SVM on perfectly separable classes | 100% accuracy | A broken model pipeline |
-
-In addition, `compare_models.py` warns if any aircraft appears in both `train.csv` and `test.csv`.
-
-## Runtime and troubleshooting
-
-Approximate timings on the one-day sample data (about 104 flights); your machine will differ:
-
-| Command | Time |
-|---|---|
-| `compare_models.py` (full) | ~1.5 min |
-| `compare_models.py --thin 5` | ~50 s |
-| `compare_models.py --cv-folds 0` | ~20 s |
-| `compare_models.py --quick` | ~10 s |
-| `compare_models.py --models QDA LDA` | ~5 s |
-
-- **`cos_departures.py`** downloads ~4 GB per day (about 10-20 minutes each on a typical
-  connection), so a week of data takes 1-2+ hours. It prints a progress line every 5,000 aircraft
-  with GiB read; finished days are cached, so you can stop it (Ctrl+C) and rerun the same command.
-- **`compare_models.py` is slow on lots of data.** The SVM is the slow part: its prediction time
-  grows with the number of test points, and more days means more points and more aircraft types.
-  The script prints progress (fold by fold, with the rows being fitted and predicted), so you can
-  see it is working. Use `--quick`, `--thin 5` or `--models QDA LDA` to speed it up (see
-  "Running on less data"). On the sample data `--thin 5` gave the same flight accuracies as the
-  full run in about half the time.
-- **"Could not find 'train.csv'"** - the file is not in the folder you ran the command from; put it
-  next to the script or pass full paths with `--train` / `--test`.
-- **"Day(s) not found in the data"** - the date is not in your CSVs (the message lists the days that
-  are), or the CSV was made by an older version of `cos_departures.py` and has no `day` column.
-- **"Input X contains infinity"** - fixed in the current `qda_aircraft.py` (zero time gaps between
-  points); make sure you are using the latest copy.
-
-## Reproducibility
-
-- Train/test assignment is deterministic (a hash of the aircraft ID), so the same
-  aircraft always lands on the same side. Cross-validation folds and the SVM
-  subsample use `--seed` (default 42).
-- Runs on the included sample data reproduce the numbers above (same package versions
-  within the `requirements.txt` ranges). A different set of days will give different numbers.
-- Data are public; each day is a release named `vYYYY.MM.DD-planes-readsb-prod-0`.
-  Check the release's license and credit adsb.lol when sharing results.
 
 ## Data
 
@@ -265,12 +143,12 @@ that type). Per-flight recall is in `compare_out/per_type_results.csv`.
 ## Limitations
 
 - ~100 flights from one day; a type seen in only a few flights cannot be learned reliably,
-  and types unseen in training cannot be predicted.
+  and types unseen in training cannot be predicted. 
 - Hold-out results (11 flights) differ from cross-validation (67 flights) and have very wide
-  confidence intervals, which shows how noisy small test sets are. Prefer the cross-validated
-  numbers and the intervals.
-- Departure detection is heuristic and has not been checked against a ground-truth list.
+  confidence intervals, which shows how noisy small test sets are. 
 - Departure profiles also depend on weight, weather, runway and ATC, not just type.
+- The classification relies primarily on aircraft type and not cateogires (C172 vs Cargo). This may
+  mess up the model's applicable accuracy as it only focuses on aircraft type. 
 
 ## Team responsibilities
 
@@ -285,25 +163,12 @@ that type). Per-flight recall is in `compare_out/per_type_results.csv`.
 
 ## Next steps
 
-1. Pull 1–2 weeks of data; target 10+ test flights per modelled type.
+1. Pull more weeks of data
 2. Add features that separate jets (e.g. climb rate at set altitudes, time to 5,000 ft AGL)
    and test each one individually.
-3. Tune each model and re-run `compare_models.py` on the same partitions.
-4. Try per-flight feature vectors (one row per flight) as an alternative to per-point models.
-
-## Repository layout
-
-| File | Purpose |
-|---|---|
-| `cos_departures.py` | Stream adsb.lol days, keep KCOS departures, write combined + train/test CSVs |
-| `compare_models.py` | QDA vs LDA vs SVM: hold-out + grouped CV, per-type analysis, figures, CSVs; options to run on fewer days or less data |
-| `qda_aircraft.py` | QDA-only decision-region plot and confusion matrix; shared feature code |
-| `test_pipeline.py` | Correctness tests with expected vs actual output |
-| `requirements.txt` | Python dependencies |
-| `fetch_and_split_day.py`, `merge_and_split.py` | *(optional)* earlier full-day download / parquet utilities |
-| `compare_out/` | Latest comparison figures and result tables |
-| `qda_results.png` | Latest QDA figure |
+3. Add categories to separate aircraft beyond their type. (Cargo, Business, Airliner, etc)
 
 Doc Statement: 
 Asked Claude for assistance with fixing the model so that it would run on much less data
+Also asked Claude to help summarize this Readme.md as it knew the code to fix the model's runtime best.
 https://claude.ai/share/9f7e1739-cfb5-42a1-a859-e1cd637c4ca5
