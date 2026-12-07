@@ -55,10 +55,13 @@ def add_features(df):
         df["day"] = ""
     df = df.sort_values(FLIGHT + ["t_unix"]).copy()
     g = df.groupby(FLIGHT, sort=False)
+    # time step between consecutive points; duplicate/out-of-order timestamps (dt <= 0)
+    # would divide by zero, so they are treated as "no estimate"
     dt = g["t_unix"].diff()
+    dt = dt.where(dt > 0)
 
     # vertical rate: use reported value, else estimate from altitude change
-    est_vr = g["alt_ft"].diff() / dt * 60
+    est_vr = (g["alt_ft"].diff() / dt * 60).clip(-10000, 10000)
     df["vrate_fpm"] = df["vrate_fpm"].fillna(est_vr)
 
     # turn rate (deg/s), track difference wrapped to [-180, 180]
@@ -67,10 +70,17 @@ def add_features(df):
 
     df["dist_km"] = haversine_km(df["lat"].values, df["lon"].values, *KCOS)
 
-    # leg-first points have no diff; treat as level / not turning
+    # leg-first points (or points with no usable time step) get neutral values
     df["vrate_fpm"] = df["vrate_fpm"].fillna(0)
     df["turn_rate"] = df["turn_rate"].fillna(0)
-    return df.dropna(subset=["type", "alt_ft", "gs_kt"])
+
+    # final guard: sklearn rejects NaN/inf, so drop any point that still has one
+    df[FEATURES] = df[FEATURES].replace([np.inf, -np.inf], np.nan)
+    df = df.dropna(subset=["type"])
+    bad = df[FEATURES].isna().any(axis=1)
+    if bad.any():
+        print(f"Note: dropped {int(bad.sum()):,} points with a missing altitude, speed or other feature value")
+    return df[~bad]
 
 
 def find_csv(path):

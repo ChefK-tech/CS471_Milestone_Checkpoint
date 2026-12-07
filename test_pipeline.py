@@ -68,6 +68,26 @@ def test_missing_vertical_rate_estimated_from_altitude():
     check("estimated vrate (ft/min)", 1000.0, out["vrate_fpm"].iloc[1], tol=1e-9)
 
 
+def test_vertical_rate_estimate_is_capped():
+    """100 ft of altitude change in 0.01 s is 600,000 ft/min on paper; it must be capped at 10,000.
+    (Uncapped outliers like this ruined the feature's scaling in an earlier version.)"""
+    df = _frame([["a", "d", 0, 0.00, LAT0, LON0, 5000, 100, 90, np.nan, "C172"],
+                 ["a", "d", 0, 0.01, LAT0, LON0, 5100, 100, 90, np.nan, "C172"]])
+    out = qa.add_features(df)
+    check("capped vertical-rate estimate (ft/min)", 10000.0, out["vrate_fpm"].iloc[1], tol=1e-9)
+
+
+def test_duplicate_timestamps_do_not_create_infinite_features():
+    """Two points with the same timestamp (dt = 0) used to give infinite vrate -> sklearn crash."""
+    df = _frame([["a", "d", 0, 0, LAT0, LON0, 1000, 100, 90, np.nan, "C172"],
+                 ["a", "d", 0, 0, LAT0, LON0, 1500, 100, 95, np.nan, "C172"],     # same time
+                 ["a", "d", 0, 60, LAT0, LON0, 2500, 100, 95, np.nan, "C172"]])
+    out = qa.add_features(df)
+    check("all feature values finite", True, bool(np.isfinite(out[qa.FEATURES].to_numpy()).all()))
+    check("rows kept", 3, len(out))
+    check("vrate at the duplicate-time point (no usable dt -> 0)", 0.0, out["vrate_fpm"].iloc[1])
+
+
 # ---- departure detection and parsing -------------------------------------- #
 def _departure():
     return [[0, LAT0, LON0, "ground", 0, 90, 2, 0], [60, LAT0, LON0 + .02, "ground", 120, 90, 0, 0],
