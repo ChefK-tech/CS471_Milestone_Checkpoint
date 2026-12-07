@@ -276,12 +276,12 @@ that type). Per-flight recall is in `compare_out/per_type_results.csv`.
 
 | Area | Owner | Backup | Due |
 |---|---|---|---|
-| Collect more days of data (`cos_departures.py`), re-split, record counts | [Name] | [Name] | [date] |
-| Model comparison: tune QDA / LDA / SVM (regularisation, C, kernel, class weights) | [Name] | [Name] | [date] |
-| Feature design and ablation (new features; which ones help) | [Name] | [Name] | [date] |
-| Evaluation: cross-validation, per-type analysis, confidence intervals | [Name] | [Name] | [date] |
-| Verification: maintain and extend `test_pipeline.py` | [Name] | [Name] | [date] |
-| Documentation: README, final report, slides, AI-use statement | [Name] | [Name] | [date] |
+| Collect more days of data (`cos_departures.py`), re-split, record counts | Jeff Kwon | 
+| Model comparison: tune QDA / LDA / SVM (regularisation, C, kernel, class weights) | Bradley Richey | 
+| Feature design and ablation (new features; which ones help) | William Witte | 
+| Evaluation: cross-validation, per-type analysis, confidence intervals | Bradley Richey |
+| Verification: maintain and extend `test_pipeline.py` | William Witte |
+| Documentation: README, final report, slides, AI-use statement | Jeff Kwon | 
 
 ## Next steps
 
