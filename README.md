@@ -1,6 +1,6 @@
 # Classifying Aircraft Type from ADS-B Departure Tracks (KCOS)
 
-**Course:** CS471 · **Team:** [Names] · **Last updated:** [date]
+**Course:** CS471 · **Team:** Kwon, Richey, Witte · **Last updated:** 12/6/2026
 
 This project asks whether an aircraft's type (C172, B738, CRJ2, ...) can be
 predicted from how it flies after departing Colorado Springs Airport (KCOS).
@@ -304,9 +304,6 @@ that type). Per-flight recall is in `compare_out/per_type_results.csv`.
 | `compare_out/` | Latest comparison figures and result tables |
 | `qda_results.png` | Latest QDA figure |
 
-## AI assistance
-
-[Describe your use of Claude, e.g.: "Claude (Anthropic) helped write the data-download,
-modelling and testing code. We ran the code, checked the results, and made the design and
-interpretation decisions: <your contributions>."] Check your course's policy on how AI help
-should be documented.
+Doc Statement: 
+Asked Claude for assistance with fixing the model so that it would run on much less data
+https://claude.ai/share/9f7e1739-cfb5-42a1-a859-e1cd637c4ca5
