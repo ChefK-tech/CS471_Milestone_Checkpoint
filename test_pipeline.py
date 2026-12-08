@@ -21,6 +21,7 @@ import pandas as pd
 
 import compare_models as cm
 import cos_departures as cd
+import flight_features as ff
 import qda_aircraft as qa
 
 LAT0, LON0 = cd.KCOS
@@ -41,7 +42,7 @@ def check(label, expected, actual, tol=None):
 # ---- geometry and features ------------------------------------------------ #
 def test_distance_one_degree_of_latitude():
     """1 degree of latitude is 111.19 km on a 6371 km sphere (2*pi*6371/360)."""
-    d = qa.haversine_km(np.array([LAT0 + 1.0]), np.array([LON0]), LAT0, LON0)[0]
+    d = ff.haversine_km(np.array([LAT0 + 1.0]), np.array([LON0]), LAT0, LON0)[0]
     check("haversine: KCOS to a point 1 deg north (km)", 111.19, d, tol=0.3)
 
 
@@ -55,7 +56,7 @@ def test_turn_rate_wraps_around_north():
     """Track 350 -> 10 degrees in 10 s is a +20 degree turn = +2.0 deg/s (not -34)."""
     df = _frame([["a", "d", 0, 0, LAT0, LON0, 7000, 100, 350, 0, "B738"],
                  ["a", "d", 0, 10, LAT0, LON0, 7000, 100, 10, 0, "B738"]])
-    out = qa.add_features(df)
+    out = ff.add_features(df)
     check("turn_rate for 350 -> 10 deg over 10 s (deg/s)", 2.0, out["turn_rate"].iloc[1], tol=1e-9)
     check("turn_rate of the first point of a flight", 0.0, out["turn_rate"].iloc[0])
 
@@ -64,7 +65,7 @@ def test_missing_vertical_rate_estimated_from_altitude():
     """Climbing 1,000 ft in 60 s with no reported rate is 1,000 ft/min."""
     df = _frame([["a", "d", 0, 0, LAT0, LON0, 1000, 100, 90, np.nan, "C172"],
                  ["a", "d", 0, 60, LAT0, LON0, 2000, 100, 90, np.nan, "C172"]])
-    out = qa.add_features(df)
+    out = ff.add_features(df)
     check("estimated vrate (ft/min)", 1000.0, out["vrate_fpm"].iloc[1], tol=1e-9)
 
 
@@ -73,7 +74,7 @@ def test_vertical_rate_estimate_is_capped():
     (Uncapped outliers like this ruined the feature's scaling in an earlier version.)"""
     df = _frame([["a", "d", 0, 0.00, LAT0, LON0, 5000, 100, 90, np.nan, "C172"],
                  ["a", "d", 0, 0.01, LAT0, LON0, 5100, 100, 90, np.nan, "C172"]])
-    out = qa.add_features(df)
+    out = ff.add_features(df)
     check("capped vertical-rate estimate (ft/min)", 10000.0, out["vrate_fpm"].iloc[1], tol=1e-9)
 
 
@@ -82,8 +83,8 @@ def test_duplicate_timestamps_do_not_create_infinite_features():
     df = _frame([["a", "d", 0, 0, LAT0, LON0, 1000, 100, 90, np.nan, "C172"],
                  ["a", "d", 0, 0, LAT0, LON0, 1500, 100, 95, np.nan, "C172"],     # same time
                  ["a", "d", 0, 60, LAT0, LON0, 2500, 100, 95, np.nan, "C172"]])
-    out = qa.add_features(df)
-    check("all feature values finite", True, bool(np.isfinite(out[qa.FEATURES].to_numpy()).all()))
+    out = ff.add_features(df)
+    check("all feature values finite", True, bool(np.isfinite(out[ff.POINT_FEATURES].to_numpy()).all()))
     check("rows kept", 3, len(out))
     check("vrate at the duplicate-time point (no usable dt -> 0)", 0.0, out["vrate_fpm"].iloc[1])
 
@@ -171,36 +172,96 @@ def test_cross_validation_never_shares_an_aircraft():
     check("aircraft shared between train and test, per fold", [0] * 5, overlaps)
 
 
-# ---- model comparison helpers --------------------------------------------- #
-def test_cap_per_class():
-    y = np.array([0] * 100 + [1] * 5)
-    idx = cm.cap_per_class(y, 10, np.random.RandomState(0))
-    check("rows kept per class with cap=10 (class 0, class 1)", (10, 5),
-          (int((y[idx] == 0).sum()), int((y[idx] == 1).sum())))
+# ---- flight-level table ---------------------------------------------------- #
+def _points(icao, leg, typ, rows):
+    """rows: (t, alt_ft, on_ground, gs_kt, track, lat_offset_deg)."""
+    return [[icao, "d", leg, 1.0 * t, LAT0 + dlat, LON0, alt, og, gs, trk, 0.0, typ, "N1"]
+            for t, alt, og, gs, trk, dlat in rows]
 
 
-def test_flight_majority_vote():
-    """Point predictions 1,1,0,1,1 within one flight of true type 1 vote for type 1."""
-    fv = cm.flight_votes(["f"] * 5, np.array([1] * 5), np.array([1, 1, 0, 1, 1]))
-    check("flight-level predicted type", 1, int(fv["pred"].iloc[0]))
+def _flight_df():
+    cols = ["icao", "day", "leg", "t_unix", "lat", "lon", "alt_ft", "on_ground", "gs_kt",
+            "track", "vrate_fpm", "type", "reg"]
+    # flight 0 (B738): on the ground until t=60, liftoff at 6,500 ft / 140 kt, tops out at 10,500 ft
+    f0 = _points("a", 0, "B738", [(0, 0, 1, 0, 90, 0), (30, 0, 1, 80, 90, 0),
+                                  (60, 6500, 0, 140, 90, 0), (120, 7500, 0, 150, 100, 0),
+                                  (180, 8500, 0, 160, 130, 0), (240, 10500, 0, 200, 130, 0.1)])
+    # flight 1 (C172, same aircraft, next leg): starts airborne, so no liftoff speed
+    f1 = _points("a", 1, "C172", [(0, 6500, 0, 90, 0, 0), (60, 7000, 0, 95, 0, 0),
+                                  (120, 7500, 0, 100, 0, 0)])
+    return pd.DataFrame(f0 + f1, columns=cols)
 
 
-def test_select_types_needs_enough_flights():
-    rows = ([["a", "d", 0, "B738"]] * 50 + [["b", "d", 0, "B738"]] * 50 +
-            [["c", "d", 0, "B738"]] * 50 + [["e", "d", 0, "RARE"]] * 500)
-    df = pd.DataFrame(rows, columns=["icao", "day", "leg", "type"])
-    check("types kept with min_flights=3 (RARE has 500 points but 1 flight)",
-          ["B738"], cm.select_types(df, min_points=100, min_flights=3))
+def test_category_mapping():
+    got = (ff.categorize("B738"), ff.categorize("C172"), ff.categorize("CRJ2"),
+           ff.categorize("c17"), ff.categorize("ZZZZ"))
+    check("category of B738, C172, CRJ2, c17, unknown code",
+          ("Airliner", "Piston", "Regional Jet", "Cargo", "Other"), got)
 
 
+def test_one_row_per_flight():
+    """2 legs of one aircraft -> 2 rows, each with its own type and category."""
+    t = ff.flight_table(_flight_df())
+    check("rows (one per flight)", 2, len(t))
+    check("(type, category) of each flight", [("B738", "Airliner"), ("C172", "Piston")],
+          list(zip(t["type"], t["category"])))
+
+
+def test_flight_features_hand_computed():
+    """Flight 0 by hand: liftoff 140 kt; top speed 200; max 10,500 ft = 4,313 ft above the
+    6,187 ft field; 6,500 -> 8,500 ft takes 120 s (t=60 -> 180); average climb
+    (10,500-6,500) ft / 180 s = 1,333.3 ft/min; heading changes 10 + 30 = 40 deg;
+    farthest point 0.1 deg of latitude = 11.12 km."""
+    r = ff.flight_table(_flight_df()).iloc[0]
+    check("liftoff_gs_kt", 140.0, r["liftoff_gs_kt"], tol=1e-9)
+    check("gs_max_kt", 200.0, r["gs_max_kt"], tol=1e-9)
+    check("max_agl_ft", 4313.0, r["max_agl_ft"], tol=1e-9)
+    check("climb_2000_s", 120.0, r["climb_2000_s"], tol=1e-9)
+    check("avg_climb_fpm", 4000 / 180 * 60, r["avg_climb_fpm"], tol=1e-6)
+    check("total_turn_deg", 40.0, r["total_turn_deg"], tol=1e-9)
+    check("dist_max_km", 11.12, r["dist_max_km"], tol=0.05)
+
+
+def test_flight_starting_airborne_has_no_liftoff_speed():
+    r = ff.flight_table(_flight_df()).iloc[1]
+    check("liftoff_gs_kt is missing (NaN) for a track that starts airborne", True,
+          bool(np.isnan(r["liftoff_gs_kt"])))
+    check("its other features are still computed (gs_max_kt)", 100.0, r["gs_max_kt"], tol=1e-9)
+
+
+def test_select_classes_needs_enough_flights():
+    t = pd.DataFrame({"type": ["B738"] * 3 + ["RARE"], "category": ["Airliner"] * 3 + ["Other"]})
+    check("types kept with min_flights=3 (RARE has 1 flight)", ["B738"],
+          ff.select_classes(t, "type", 3))
+
+
+# ---- models ------------------------------------------------------------------ #
 def test_all_three_models_solve_a_separable_problem():
     """Two classes 10 standard deviations apart: any working classifier scores 100%."""
     rng = np.random.RandomState(0)
-    X = np.vstack([rng.normal(0, 1, (300, 5)), rng.normal(10, 1, (300, 5))])
-    y = np.array([0] * 300 + [1] * 300)
-    for name, (est, cap) in cm.make_models().items():
-        pred = cm.fit_predict(est, cap, X, y, X, np.random.RandomState(0))
-        check(f"{name} accuracy on perfectly separable data", 1.0, float((pred == y).mean()), tol=0.0)
+    X = np.vstack([rng.normal(0, 1, (30, 5)), rng.normal(10, 1, (30, 5))])
+    y = np.array([0] * 30 + [1] * 30)
+    for name, est in cm.make_models().items():
+        pred = cm.fit_predict(est, X, y, X)
+        check(f"{name} accuracy on perfectly separable flights", 1.0,
+              float((pred == y).mean()), tol=0.0)
+
+
+def test_qda_fits_with_fewer_flights_than_features():
+    """A class with 4 flights and 12 features: scikit-learn's QDA refuses, ShrunkQDA must fit."""
+    rng = np.random.RandomState(1)
+    X = np.vstack([rng.normal(0, 1, (4, 12)), rng.normal(8, 1, (30, 12))])
+    y = np.array([0] * 4 + [1] * 30)
+    pred = cm.fit_predict(cm.make_models()["QDA"], X, y, X)
+    check("QDA accuracy with 4 flights of one class, 12 features", 1.0,
+          float((pred == y).mean()), tol=0.0)
+
+
+def test_missing_features_are_filled_not_crashing():
+    X = np.array([[1.0, np.nan], [1.1, 5.0], [9.0, 5.1], [9.2, np.nan]] * 5)
+    y = np.array([0, 0, 1, 1] * 5)
+    pred = cm.fit_predict(cm.make_models()["LDA"], X, y, X)
+    check("predictions made despite NaN inputs", len(y), len(pred))
 
 
 # ---- runner ---------------------------------------------------------------- #
