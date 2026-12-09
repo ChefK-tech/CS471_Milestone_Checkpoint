@@ -13,19 +13,6 @@ The below image shows the results of a preliminary run using a QDA model on a sa
 
 ![QDA decision regions and confusion matrix](qda_results.png)
 
-## Preliminary findings 
-
-- **Small sample.** The data is ~104 flights from one day. Only **11 test flights**
-  remain after rare aircraft types are removed, so hold-out numbers are
-  preliminary.
-- **Hold-out (11 flights):** QDA 63.6% flight accuracy (95% CI 36–91%), LDA 45.5%, SVM 36.4%.
-- **5-fold cross-validation (67 flights, every flight tested once):** QDA 49.3%
-  (CI 37–61%), SVM 38.8% (28–51%), LDA 32.8% (22–45%). 
-- **Different models win on different metrics.** QDA has the best point and flight
-  accuracy; the SVM has the best balanced accuracy / macro-F1 in cross-validation
-  (31% / 0.28 vs QDA 21% / 0.16) because it does better on less common types.
-- Small piston aircraft are easy to tell from jets; **jets are hard to tell from each other**.
-
 ## Installation
 
 Install dependencies
@@ -139,6 +126,8 @@ that type). Per-flight recall is in `compare_out/per_type_results.csv`.
   profiles make most jets hard to separate with these features.
 - **Do not over-read single cells.** With 3–8 flights per type, one flight moves a
   type's recall by 12–33 percentage points.
+
+Results are in the Figure_1 and Figure_2 pngs in the repo
 
 ## Limitations
 
