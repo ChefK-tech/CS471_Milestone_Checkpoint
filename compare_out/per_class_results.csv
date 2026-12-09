@@ -1,0 +1,14 @@
+class,flights,QDA_recall,LDA_recall,SVM_recall,evaluation
+Airliner,6,0.5,0.5,0.5,Hold-out
+Business Jet,1,1.0,1.0,1.0,Hold-out
+Other,4,0.25,0.0,0.25,Hold-out
+Piston,11,1.0,0.9090909090909091,1.0,Hold-out
+Regional Jet,7,1.0,0.8571428571428571,1.0,Hold-out
+Turboprop,5,0.2,0.0,0.2,Hold-out
+Airliner,43,0.8604651162790697,0.813953488372093,0.8372093023255814,5-fold grouped CV
+Business Jet,14,0.5714285714285714,0.42857142857142855,0.5714285714285714,5-fold grouped CV
+Other,23,0.13043478260869565,0.13043478260869565,0.043478260869565216,5-fold grouped CV
+Piston,50,0.94,0.9,0.96,5-fold grouped CV
+Regional Jet,39,0.7692307692307693,0.717948717948718,0.7692307692307693,5-fold grouped CV
+Turboprop,17,0.29411764705882354,0.23529411764705882,0.29411764705882354,5-fold grouped CV
+Vintage/Warbird,10,0.1,0.6,0.0,5-fold grouped CV
